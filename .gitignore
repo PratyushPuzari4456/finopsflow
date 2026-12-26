@@ -22,9 +22,12 @@ Thumbs.db
 .vscode/
 .idea/
 
-# Temporary / local database & build artifacts
+# Temporary / local database & generated data artifacts
 *.tmp
 *.log
 dist/
 build/
 *.egg-info/
+data/raw/*.csv
+data/warehouse/*.duckdb
+

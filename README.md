@@ -1,20 +1,21 @@
-# FinOpsFlow: Cloud Cost Intelligence & Unit Economics Engine
+# FinOpsFlow
 
-**FinOpsFlow** is a multi-cloud Data Analytics & SaaS Unit Economics platform built during the **Infotact Solutions Data Analytics Internship**.
+Cloud cost intelligence and SaaS unit economics project built for the Infotact Solutions Data Analytics internship.
 
-## Project Overview
-- **Project Title:** "FinOpsFlow": Cloud Cost Intelligence & Unit Economics Engine
-- **Domain:** Data Analytics
-- **Core Capabilities (Planned):**
-  1. Multi-cloud billing normalization (AWS CUR, GCP Billing, Azure Cost) aligned with the FinOps FOCUS schema.
-  2. Data cleaning, FX normalization, deduplication, and tag hygiene validation.
-  3. Telemetry-driven shared cost allocation & SaaS unit economics (Cost per 1,000 API Requests, Cost per DAU, Tenant Cloud Gross Margin %).
-  4. Cloud spend anomaly detection & 30-day budget forecasting with model evaluation benchmarks.
-  5. Interactive executive dashboard & automated analytical reporting.
+## What It Does
+- Normalizes multi-cloud billing exports (AWS CUR, GCP Billing, Azure Cost) into a common FinOps FOCUS schema.
+- Cleans raw billing issues: duplicate rows, mixed currencies (USD, EUR, INR), inconsistent tags, and credit adjustments.
+- Validates data quality and tracks tag coverage before downstream SQL analytics, unit economics, anomaly detection, and forecasting.
 
-## Repository Structure
-- `src/` — Data ingestion, cleaning, validation, DuckDB warehouse, unit economics KPIs, and ML models
-- `sql/` — Silver & Gold analytical SQL definitions
-- `app/` — Interactive Streamlit + Plotly FinOps dashboard
-- `deliverables/` — Project report, data dictionary, model evaluation results, and presentation deck
-- `tests/` — Automated pipeline & analytics unit tests
+## Project Layout
+- `src/config.py` — paths, FX rates, and FinOps thresholds
+- `src/ingestion/` — multi-cloud and SaaS dataset generator plus CSV upload loaders
+- `src/pipeline/` — FOCUS normalization, cleaning, and data quality audit checks
+- `tests/` — unit tests for each stage
+
+## Setup and Run
+```bash
+pip install -r requirements.txt
+python -m src.pipeline.validator
+pytest -v
+```

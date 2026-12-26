@@ -1,0 +1,48 @@
+{
+  "all_checks_passed": true,
+  "checks": {
+    "schema_columns_present": true,
+    "no_null_critical_fields": true,
+    "no_duplicate_record_ids": true,
+    "non_negative_costs": true,
+    "effective_le_billed": true,
+    "valid_environment_values": true,
+    "tenant_referential_integrity": true,
+    "feature_referential_integrity": true,
+    "aligned_date_coverage": true
+  },
+  "cleaning_summary": {
+    "aws_raw_rows": 2740,
+    "aws_duplicates_removed": 40,
+    "aws_env_tags_standardized": 1284,
+    "gcp_raw_rows": 1080,
+    "gcp_duplicates_removed": 0,
+    "gcp_env_tags_standardized": 642,
+    "gcp_fx_converted_rows": 540,
+    "azure_raw_rows": 1099,
+    "azure_duplicates_removed": 19,
+    "azure_env_tags_standardized": 415,
+    "azure_fx_converted_rows": 540,
+    "total_raw_billing_rows": 4919,
+    "total_clean_billing_rows": 4860,
+    "total_duplicates_removed": 59,
+    "total_env_tags_standardized": 2341,
+    "total_fx_converted_rows": 1080
+  },
+  "quality_metrics": {
+    "days_covered": 180,
+    "providers": [
+      "AWS",
+      "Azure",
+      "GCP"
+    ],
+    "total_billed_cost_usd": 212874.39,
+    "total_effective_cost_usd": 189907.32,
+    "tag_coverage_by_rows_pct": 88.93,
+    "tag_coverage_by_spend_pct": 89.65,
+    "untagged_spend_usd": 19657.14,
+    "tenant_count": 60,
+    "telemetry_rows": 43200,
+    "revenue_rows": 10800
+  }
+}

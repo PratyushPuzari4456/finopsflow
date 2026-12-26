@@ -1,0 +1,9 @@
+[project]
+name = "finopsflow"
+version = "0.1.0"
+description = "Cloud Cost Intelligence and Unit Economics Engine"
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
