@@ -121,31 +121,32 @@ def _build_cloud_exports(
     tenants: pd.DataFrame, dates: pd.DatetimeIndex, rng: np.random.Generator
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     anomaly_map = {(a[0], a[1], a[2]): a for a in ANOMALY_EVENTS}
-    tenant_ids = tenants["tenant_id"].tolist()
     whale_ids = tenants.loc[tenants["is_heavy_usage_profile"], "tenant_id"].tolist()
-    non_whale_ids = [t for t in tenant_ids if t not in whale_ids]
+    non_whale_df = tenants.loc[~tenants["is_heavy_usage_profile"]]
+    non_whale_ids = non_whale_df["tenant_id"].tolist()
+    raw_weights = np.array([PLAN_CONFIG[t]["usage_scale"] for t in non_whale_df["plan_tier"]], dtype=float)
+    non_whale_probs = raw_weights / raw_weights.sum()
 
     aws_services = [
-        ("Amazon EC2", "Compute", "feat_ai_copilot", "ml", 195.0, "Hours", False),
-        ("Amazon RDS", "Database", "feat_core_api", "platform", 110.0, "Hours", True),
-        ("Amazon S3", "Storage", "feat_ingest", "infra", 55.0, "GB-Mo", False),
-        ("NAT Gateway", "Networking", "feat_ingest", "infra", 48.0, "GB", True),
-        ("Amazon EKS", "Compute", "feat_core_api", "platform", 125.0, "Hours", True),
+        ("Amazon EC2", "Compute", "feat_ai_copilot", "ml", 195.0, "Hours", False, ("OnDemand", "Reserved", "OnDemand")),
+        ("Amazon RDS", "Database", "feat_core_api", "platform", 110.0, "Hours", True, ("Reserved", "OnDemand", "OnDemand")),
+        ("Amazon S3", "Storage", "feat_ingest", "infra", 55.0, "GB-Mo", False, ("OnDemand", "OnDemand", "OnDemand")),
+        ("NAT Gateway", "Networking", "feat_ingest", "infra", 48.0, "GB", True, ("OnDemand", "OnDemand", "OnDemand")),
+        ("Amazon EKS", "Compute", "feat_core_api", "platform", 125.0, "Hours", True, ("Reserved", "OnDemand", "Spot")),
     ]
     gcp_services = [
-        ("BigQuery", "Analytics", "feat_analytics", "data", 135.0, "TB-Scanned", False),
-        ("Compute Engine", "Compute", "feat_analytics", "data", 105.0, "Hours", False),
-        ("Cloud Storage", "Storage", "feat_ingest", "infra", 42.0, "GB-Mo", False),
+        ("BigQuery", "Analytics", "feat_analytics", "data", 135.0, "TB-Scanned", False, ("OnDemand", "Committed")),
+        ("Compute Engine", "Compute", "feat_analytics", "data", 105.0, "Hours", False, ("Committed", "OnDemand")),
+        ("Cloud Storage", "Storage", "feat_ingest", "infra", 42.0, "GB-Mo", False, ("OnDemand", "OnDemand")),
     ]
     azure_services = [
-        ("Azure OpenAI", "AI/ML", "feat_ai_copilot", "ml", 165.0, "1K-Tokens", False),
-        ("Virtual Machines", "Compute", "feat_analytics", "data", 95.0, "Hours", False),
-        ("Managed Disks", "Storage", "feat_core_api", "platform", 38.0, "GB-Mo", False),
+        ("Azure OpenAI", "AI/ML", "feat_ai_copilot", "ml", 165.0, "1K-Tokens", False, ("OnDemand", "Reserved")),
+        ("Virtual Machines", "Compute", "feat_analytics", "data", 95.0, "Hours", False, ("Reserved", "OnDemand")),
+        ("Managed Disks", "Storage", "feat_core_api", "platform", 38.0, "GB-Mo", False, ("OnDemand", "OnDemand")),
     ]
 
     aws_rows, gcp_rows, azure_rows = [], [], []
-    idle_ec2_resources = {"i-aws-idle-001", "i-aws-idle-002", "i-aws-idle-003"}
-    orphan_disks = {"disk-az-orphan-01", "disk-az-orphan-02"}
+    orphan_disks = {"disk-az-orphan-01"}
 
     for day_idx, dt in enumerate(dates):
         dt_str = dt.strftime("%Y-%m-%d")
@@ -153,21 +154,20 @@ def _build_cloud_exports(
         growth_mult = 1.0 + 0.16 * (day_idx / max(len(dates) - 1, 1))
 
         # AWS CUR rows
-        for svc, cat, feat, team, base_cost, unit, is_shared in aws_services:
+        for svc, cat, feat, team, base_cost, unit, is_shared, slot_pricing in aws_services:
             anom = anomaly_map.get((dt_str, "AWS", svc))
             for slot in range(3):
+                pricing = slot_pricing[slot]
                 if svc == "Amazon EC2" and slot == 2:
-                    res_id = f"i-aws-idle-00{(day_idx % 3) + 1}"
+                    res_id = "i-aws-idle-001"
                     cpu_pct = round(float(rng.uniform(4.0, 12.5)), 1)
-                    pricing = "OnDemand"
                 else:
                     res_id = f"res-aws-{svc.split()[-1].lower()}-{slot + 1:02d}"
                     cpu_pct = round(float(rng.uniform(35.0, 82.0)), 1) if cat == "Compute" else np.nan
-                    pricing = str(rng.choice(["OnDemand", "Reserved", "Spot"], p=[0.55, 0.30, 0.15]))
 
                 cost = base_cost * weekday_mult * growth_mult * float(rng.uniform(0.88, 1.12)) / 3.0
                 if anom and slot == 0:
-                    cost *= anom[3]
+                    cost += base_cost * growth_mult * (anom[3] - 1.0) * 0.70
 
                 discount = 0.72 if pricing == "Reserved" else (0.55 if pricing == "Spot" else 1.0)
                 eff_cost = round(cost * discount, 4)
@@ -182,7 +182,8 @@ def _build_cloud_exports(
                     t_id = ""
                     f_tag = "" if untagged else feat
                 else:
-                    t_id = str(rng.choice(whale_ids if (feat == "feat_ai_copilot" and rng.random() < 0.45) else non_whale_ids))
+                    use_whale = feat == "feat_ai_copilot" and rng.random() < 0.45
+                    t_id = str(rng.choice(whale_ids) if use_whale else rng.choice(non_whale_ids, p=non_whale_probs))
                     f_tag = feat
 
                 env_tag = "" if untagged else str(rng.choice(DIRTY_ENVS[:7], p=[0.35, 0.20, 0.15, 0.10, 0.10, 0.05, 0.05]))
@@ -209,18 +210,18 @@ def _build_cloud_exports(
                 )
 
         # GCP Billing rows (mix of USD and EUR + credits)
-        for svc, cat, feat, team, base_cost, unit, _ in gcp_services:
+        for svc, cat, feat, team, base_cost, unit, _, slot_pricing in gcp_services:
             anom = anomaly_map.get((dt_str, "GCP", svc))
             for slot in range(2):
                 res_id = f"gcp-{svc.lower().replace(' ', '-')}-{slot + 1:02d}"
                 region = "europe-west1" if slot == 1 else "us-central1"
                 currency = "EUR" if region == "europe-west1" else "USD"
                 fx_div = 1.08 if currency == "EUR" else 1.0
-                pricing = str(rng.choice(["OnDemand", "Committed"], p=[0.65, 0.35]))
+                pricing = slot_pricing[slot]
 
                 cost_usd = base_cost * weekday_mult * growth_mult * float(rng.uniform(0.86, 1.14)) / 2.0
                 if anom and slot == 0:
-                    cost_usd *= anom[3]
+                    cost_usd += base_cost * growth_mult * (anom[3] - 1.0) * 0.70
 
                 raw_cost = round(cost_usd / fx_div, 4)
                 credit = round(-raw_cost * (0.22 if pricing == "Committed" else 0.03), 4)
@@ -230,7 +231,8 @@ def _build_cloud_exports(
                 elif untagged:
                     t_id, f_tag = "", ""
                 else:
-                    t_id = str(rng.choice(whale_ids if rng.random() < 0.30 else non_whale_ids))
+                    use_whale = feat == "feat_analytics" and rng.random() < 0.25
+                    t_id = str(rng.choice(whale_ids) if use_whale else rng.choice(non_whale_ids, p=non_whale_probs))
                     f_tag = feat
 
                 cpu_pct = round(float(rng.uniform(8.0, 14.0)), 1) if (svc == "Compute Engine" and slot == 1) else (
@@ -259,17 +261,16 @@ def _build_cloud_exports(
                 )
 
         # Azure Cost rows (mix of USD and INR + JSON tags + orphan disks)
-        for svc, cat, feat, team, base_cost, unit, _ in azure_services:
+        for svc, cat, feat, team, base_cost, unit, _, slot_pricing in azure_services:
             anom = anomaly_map.get((dt_str, "Azure", svc))
             for slot in range(2):
+                pricing = slot_pricing[slot]
                 if svc == "Managed Disks" and slot == 1:
-                    res_id = f"disk-az-orphan-0{(day_idx % 2) + 1}"
+                    res_id = "disk-az-orphan-01"
                     cpu_pct = 0.0
-                    pricing = "OnDemand"
                 else:
                     res_id = f"az-{svc.lower().replace(' ', '-')}-{slot + 1:02d}"
                     cpu_pct = round(float(rng.uniform(38.0, 80.0)), 1) if cat == "Compute" else np.nan
-                    pricing = str(rng.choice(["OnDemand", "Reserved"], p=[0.70, 0.30]))
 
                 region = "centralindia" if slot == 1 else "eastus"
                 currency = "INR" if region == "centralindia" else "USD"
@@ -277,7 +278,7 @@ def _build_cloud_exports(
 
                 cost_usd = base_cost * weekday_mult * growth_mult * float(rng.uniform(0.87, 1.13)) / 2.0
                 if anom and slot == 0:
-                    cost_usd *= anom[3]
+                    cost_usd += base_cost * growth_mult * (anom[3] - 1.0) * 0.70
 
                 billed_local = round(cost_usd / fx_div, 4)
                 eff_local = round(billed_local * (0.75 if pricing == "Reserved" else 1.0), 4)
@@ -288,7 +289,8 @@ def _build_cloud_exports(
                 elif untagged:
                     t_id, f_tag = "", ""
                 else:
-                    t_id = str(rng.choice(whale_ids if (feat == "feat_ai_copilot" and rng.random() < 0.5) else non_whale_ids))
+                    use_whale = feat == "feat_ai_copilot" and rng.random() < 0.45
+                    t_id = str(rng.choice(whale_ids) if use_whale else rng.choice(non_whale_ids, p=non_whale_probs))
                     f_tag = feat
 
                 tags_dict = {} if untagged else {

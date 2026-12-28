@@ -55,3 +55,58 @@ def test_custom_csv_upload_missing_required():
     bad = io.StringIO("col_a,col_b\n1,2\n")
     with pytest.raises(ValueError, match="missing required fields"):
         load_uploaded_cloud_csv(bad)
+
+
+def test_stable_resource_pricing_and_no_invalid_spot(tmp_path):
+    generate_all_raw_sources(output_dir=tmp_path, seed=42)
+    data = load_raw_sources(raw_dir=tmp_path)
+
+    aws = data["aws"]
+    assert (aws.groupby("lineItem/ResourceId")["pricing/term"].nunique() == 1).all()
+    no_spot = aws[aws["product/ProductName"].isin(["Amazon RDS", "NAT Gateway"])]
+    assert "Spot" not in set(no_spot["pricing/term"].unique())
+
+    gcp = data["gcp"]
+    assert (gcp.groupby("resource.name")["sku.pricing_tier"].nunique() == 1).all()
+
+    azure = data["azure"]
+    assert (azure.groupby("ResourceId")["PricingModel"].nunique() == 1).all()
+
+
+def test_usage_weighted_tenant_costs_and_persistent_idle(tmp_path):
+    import json
+
+    generate_all_raw_sources(output_dir=tmp_path, seed=42)
+    data = load_raw_sources(raw_dir=tmp_path)
+    tenants = data["tenants"]
+    fx = {"USD": 1.0, "EUR": 1.08, "INR": 0.012}
+
+    aws_d = data["aws"].drop_duplicates()
+    aws_d = aws_d[aws_d["resourceTags/user:tenant_id"].fillna("") != ""].assign(
+        tenant_id=lambda d: d["resourceTags/user:tenant_id"],
+        cost_usd=lambda d: d["lineItem/NetUnblendedCost"],
+    )[["tenant_id", "cost_usd"]]
+
+    gcp_d = data["gcp"].drop_duplicates()
+    gcp_d = gcp_d[gcp_d["labels.tenant_id"].fillna("") != ""].assign(
+        tenant_id=lambda d: d["labels.tenant_id"],
+        cost_usd=lambda d: (d["cost"] + d["credits.amount"]) * d["currency"].map(fx),
+    )[["tenant_id", "cost_usd"]]
+
+    az_d = data["azure"].drop_duplicates().copy()
+    az_d["tenant_id"] = az_d["Tags"].apply(lambda s: json.loads(s).get("tenant_id", ""))
+    az_d = az_d[az_d["tenant_id"] != ""].assign(
+        cost_usd=lambda d: d["EffectiveCostInBillingCurrency"] * d["BillingCurrency"].map(fx)
+    )[["tenant_id", "cost_usd"]]
+
+    direct = pd.concat([aws_d, gcp_d, az_d], ignore_index=True)
+    by_tenant = direct.groupby("tenant_id")["cost_usd"].sum().reset_index()
+    merged = tenants[["tenant_id", "plan_tier"]].merge(by_tenant, on="tenant_id", how="left").fillna({"cost_usd": 0.0})
+
+    ent_mean = merged.loc[merged["plan_tier"] == "Enterprise", "cost_usd"].mean()
+    free_mean = merged.loc[merged["plan_tier"] == "Free", "cost_usd"].mean()
+    assert ent_mean > free_mean * 5
+
+    assert data["aws"].loc[data["aws"]["lineItem/ResourceId"] == "i-aws-idle-001", "lineItem/UsageStartDate"].nunique() == 180
+    assert data["azure"].loc[data["azure"]["ResourceId"] == "disk-az-orphan-01", "Date"].nunique() == 180
+
