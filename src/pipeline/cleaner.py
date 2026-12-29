@@ -34,6 +34,11 @@ def _clean_env(series: pd.Series) -> pd.Series:
     return cleaned.map(ENV_MAP).fillna("untagged")
 
 
+def _count_standardized_envs(raw_series: pd.Series, cleaned_series: pd.Series) -> int:
+    raw_str = raw_series.fillna("").astype(str).str.strip()
+    return int(((raw_str != "") & (cleaned_series != "untagged") & (raw_str != cleaned_series)).sum())
+
+
 def _clean_tag(series: pd.Series, default: str = "unallocated") -> pd.Series:
     cleaned = series.fillna("").astype(str).str.strip()
     return cleaned.replace({"": default, "nan": default, "None": default})
@@ -54,7 +59,8 @@ def _clean_aws(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
     dedup = df.drop_duplicates().copy()
     dups_removed = raw_count - len(dedup)
 
-    dirty_envs = int(dedup["resourceTags/user:env"].fillna("").isin(["Prod", "PROD", "prd", "Staging"]).sum())
+    env_clean = _clean_env(dedup["resourceTags/user:env"])
+    dirty_envs = _count_standardized_envs(dedup["resourceTags/user:env"], env_clean)
 
     out = pd.DataFrame(
         {
@@ -70,7 +76,7 @@ def _clean_aws(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
             "consumed_quantity": pd.to_numeric(dedup["lineItem/UsageAmount"], errors="coerce").fillna(0.0).clip(lower=0.0),
             "consumed_unit": dedup["pricing/unit"].astype(str).str.strip(),
             "cpu_util_pct": pd.to_numeric(dedup["metrics/cpu_util_pct"], errors="coerce"),
-            "environment_tag": _clean_env(dedup["resourceTags/user:env"]),
+            "environment_tag": env_clean,
             "team_tag": _clean_tag(dedup["resourceTags/user:team"]),
             "feature_id": _clean_tag(dedup["resourceTags/user:feature"]),
             "tenant_id": _clean_tag(dedup["resourceTags/user:tenant_id"]),
@@ -91,7 +97,8 @@ def _clean_gcp(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
     dedup = df.drop_duplicates().copy()
     dups_removed = raw_count - len(dedup)
 
-    dirty_envs = int(dedup["labels.env"].fillna("").isin(["Prod", "PROD", "prd", "Staging"]).sum())
+    env_clean = _clean_env(dedup["labels.env"])
+    dirty_envs = _count_standardized_envs(dedup["labels.env"], env_clean)
     non_usd = int((dedup["currency"].astype(str).str.upper() != "USD").sum())
 
     raw_cost = pd.to_numeric(dedup["cost"], errors="coerce").fillna(0.0)
@@ -112,7 +119,7 @@ def _clean_gcp(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
             "consumed_quantity": pd.to_numeric(dedup["usage.amount"], errors="coerce").fillna(0.0).clip(lower=0.0),
             "consumed_unit": dedup["usage.unit"].astype(str).str.strip(),
             "cpu_util_pct": pd.to_numeric(dedup["metrics.cpu_util_pct"], errors="coerce"),
-            "environment_tag": _clean_env(dedup["labels.env"]),
+            "environment_tag": env_clean,
             "team_tag": _clean_tag(dedup["labels.team"]),
             "feature_id": _clean_tag(dedup["labels.feature"]),
             "tenant_id": _clean_tag(dedup["labels.tenant_id"]),
@@ -155,7 +162,8 @@ def _clean_azure(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
     dups_removed = raw_count - len(dedup)
 
     tags_df = _parse_json_tags(dedup["Tags"])
-    dirty_envs = int(tags_df["env"].isin(["Prod", "PROD", "prd", "Staging"]).sum())
+    env_clean = _clean_env(tags_df["env"])
+    dirty_envs = _count_standardized_envs(tags_df["env"], env_clean)
     non_usd = int((dedup["BillingCurrency"].astype(str).str.upper() != "USD").sum())
 
     out = pd.DataFrame(
@@ -172,7 +180,7 @@ def _clean_azure(df: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, int]]:
             "consumed_quantity": pd.to_numeric(dedup["Quantity"], errors="coerce").fillna(0.0).clip(lower=0.0),
             "consumed_unit": dedup["UnitOfMeasure"].astype(str).str.strip(),
             "cpu_util_pct": pd.to_numeric(dedup["CpuUtilPct"], errors="coerce"),
-            "environment_tag": _clean_env(tags_df["env"]),
+            "environment_tag": env_clean,
             "team_tag": _clean_tag(tags_df["team"]),
             "feature_id": _clean_tag(tags_df["feature"]),
             "tenant_id": _clean_tag(tags_df["tenant_id"]),
@@ -216,8 +224,8 @@ def clean_all_sources(raw_data: dict[str, pd.DataFrame]) -> tuple[dict[str, pd.D
     services = services[["service_id", "provider_name", "service_category", "service_name", "is_shared_platform"]]
 
     costs = costs.merge(
-        services[["service_id", "provider_name", "service_name"]],
-        on=["provider_name", "service_name"],
+        services[["service_id", "provider_name", "service_category", "service_name"]],
+        on=["provider_name", "service_category", "service_name"],
         how="left",
     )
     costs.insert(0, "record_id", [f"rec_{i + 1:06d}" for i in range(len(costs))])

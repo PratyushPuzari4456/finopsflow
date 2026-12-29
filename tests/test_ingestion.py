@@ -110,3 +110,26 @@ def test_usage_weighted_tenant_costs_and_persistent_idle(tmp_path):
     assert data["aws"].loc[data["aws"]["lineItem/ResourceId"] == "i-aws-idle-001", "lineItem/UsageStartDate"].nunique() == 180
     assert data["azure"].loc[data["azure"]["ResourceId"] == "disk-az-orphan-01", "Date"].nunique() == 180
 
+
+def test_custom_csv_upload_strips_whitespace_and_clips_negatives():
+    sample = io.StringIO(
+        "ChargePeriodStart,ProviderName,ServiceName,ServiceCategory,RegionName,BilledCost,EffectiveCost\n"
+        "2026-10-01, AWS , Amazon EC2 , , ,10.00,25.00\n"
+        "2026-10-02, , BigQuery , Analytics , us-central1 ,-5.00,-12.50\n"
+    )
+    parsed = load_uploaded_cloud_csv(sample)
+    assert list(parsed["provider_name"]) == ["AWS", "Custom"]
+    assert list(parsed["service_name"]) == ["Amazon EC2", "BigQuery"]
+    assert list(parsed["service_category"]) == ["Other", "Analytics"]
+    assert list(parsed["region"]) == ["global", "us-central1"]
+    assert list(parsed["effective_cost_usd"]) == [25.0, 0.0]
+    assert list(parsed["billed_cost_usd"]) == [25.0, 0.0]
+
+    bad_dates = io.StringIO(
+        "ChargePeriodStart,ServiceName,EffectiveCost\n"
+        "not-a-date,Amazon EC2,10.00\n"
+    )
+    with pytest.raises(ValueError, match="no valid date rows"):
+        load_uploaded_cloud_csv(bad_dates)
+
+

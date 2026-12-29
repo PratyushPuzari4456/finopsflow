@@ -61,3 +61,44 @@ def test_azure_json_tags_parsed(tmp_path):
     assert azure["effective_cost_usd"].sum() == pytest.approx(
         azure["effective_cost_usd"].sum(), rel=1e-6
     )
+
+
+def test_dynamic_env_standardization_counts_dev_and_whitespace(tmp_path):
+    from src.pipeline.cleaner import _clean_aws
+
+    raw_dir = tmp_path / "raw"
+    generate_all_raw_sources(output_dir=raw_dir, seed=42)
+    aws = load_raw_sources(raw_dir)["aws"].drop_duplicates().head(5).copy()
+    aws["resourceTags/user:env"] = ["dev", " Prod ", "stage", "production", ""]
+
+    cleaned_aws, stats = _clean_aws(aws)
+    assert list(cleaned_aws["environment_tag"]) == [
+        "development",
+        "production",
+        "staging",
+        "production",
+        "untagged",
+    ]
+    assert stats["aws_env_tags_standardized"] == 3
+
+
+def test_service_merge_preserves_row_count_across_categories(tmp_path):
+    raw_dir = tmp_path / "raw"
+    generate_all_raw_sources(output_dir=raw_dir, seed=42)
+    raw = load_raw_sources(raw_dir)
+
+    dup_service = raw["aws"].iloc[[0]].copy()
+    dup_service["product/servicecode"] = "AltCategory"
+    dup_service["lineItem/ResourceId"] = "res-alt-01"
+    import pandas as pd
+
+    raw["aws"] = pd.concat([raw["aws"], dup_service], ignore_index=True)
+
+    expected_rows = (
+        len(raw["aws"].drop_duplicates())
+        + len(raw["gcp"].drop_duplicates())
+        + len(raw["azure"].drop_duplicates())
+    )
+    cleaned, _ = clean_all_sources(raw)
+    assert len(cleaned["fact_cloud_costs_focus"]) == expected_rows
+

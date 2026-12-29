@@ -62,15 +62,30 @@ def load_uploaded_cloud_csv(file_or_path: Path | str | IO[bytes] | IO[str]) -> p
 
     out = pd.DataFrame()
     out["usage_date"] = pd.to_datetime(df[resolved["usage_date"]], errors="coerce").dt.strftime("%Y-%m-%d")
-    out["provider_name"] = df[resolved["provider_name"]].astype(str) if "provider_name" in resolved else "Custom"
-    out["service_name"] = df[resolved["service_name"]].astype(str)
-    out["service_category"] = df[resolved["service_category"]].astype(str) if "service_category" in resolved else "Other"
-    out["region"] = df[resolved["region"]].astype(str) if "region" in resolved else "global"
-    out["effective_cost_usd"] = pd.to_numeric(df[resolved["effective_cost_usd"]], errors="coerce").fillna(0.0)
+    out["provider_name"] = (
+        df[resolved["provider_name"]].fillna("").astype(str).str.strip().replace({"": "Custom", "nan": "Custom"})
+        if "provider_name" in resolved
+        else "Custom"
+    )
+    out["service_name"] = df[resolved["service_name"]].fillna("").astype(str).str.strip()
+    out["service_category"] = (
+        df[resolved["service_category"]].fillna("").astype(str).str.strip().replace({"": "Other", "nan": "Other"})
+        if "service_category" in resolved
+        else "Other"
+    )
+    out["region"] = (
+        df[resolved["region"]].fillna("").astype(str).str.strip().replace({"": "global", "nan": "global"})
+        if "region" in resolved
+        else "global"
+    )
+    out["effective_cost_usd"] = pd.to_numeric(df[resolved["effective_cost_usd"]], errors="coerce").fillna(0.0).clip(lower=0.0)
     out["billed_cost_usd"] = (
-        pd.to_numeric(df[resolved["billed_cost_usd"]], errors="coerce").fillna(out["effective_cost_usd"])
+        pd.to_numeric(df[resolved["billed_cost_usd"]], errors="coerce").fillna(out["effective_cost_usd"]).clip(lower=0.0)
         if "billed_cost_usd" in resolved
         else out["effective_cost_usd"]
     )
+    out["billed_cost_usd"] = out[["billed_cost_usd", "effective_cost_usd"]].max(axis=1)
     out = out.dropna(subset=["usage_date"]).reset_index(drop=True)
+    if out.empty:
+        raise ValueError("Uploaded CSV has no valid date rows.")
     return out
