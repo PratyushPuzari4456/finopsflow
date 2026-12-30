@@ -8,6 +8,10 @@ import pandas as pd
 from src.config import UNPROFITABLE_COGS_RATIO
 
 
+def _tenant_daily_dau(df: pd.DataFrame) -> pd.DataFrame:
+    return df.groupby(["usage_date", "tenant_id"], as_index=False)["active_users_dau"].max()
+
+
 def compute_executive_kpis(
     costs: pd.DataFrame,
     allocated_df: pd.DataFrame,
@@ -31,7 +35,7 @@ def compute_executive_kpis(
     cogs_pct_rev = (total_cogs / total_rev * 100.0) if total_rev > 0 else 0.0
 
     total_requests = float(telemetry["api_requests"].sum())
-    total_dau = float(telemetry["active_users_dau"].sum())
+    total_dau = float(_tenant_daily_dau(telemetry)["active_users_dau"].sum())
     cp1kr = (total_cogs / (total_requests / 1000.0)) if total_requests > 0 else 0.0
     cpdau = (total_cogs / total_dau) if total_dau > 0 else 0.0
 
@@ -69,9 +73,11 @@ def compute_tenant_profitability(
         shared_cost_usd=("allocated_shared_cost_usd", "sum"),
         total_cogs_usd=("total_allocated_cogs_usd", "sum"),
         api_requests=("api_requests", "sum"),
-        active_users_dau=("active_users_dau", "sum"),
         ai_tokens_thousands=("ai_tokens_thousands", "sum"),
     )
+    dau_by_tenant = _tenant_daily_dau(allocated_df).groupby("tenant_id", as_index=False)["active_users_dau"].sum()
+    cogs_by_tenant = cogs_by_tenant.merge(dau_by_tenant, on="tenant_id", how="left")
+    cogs_by_tenant["active_users_dau"] = cogs_by_tenant["active_users_dau"].fillna(0)
     rev_by_tenant = revenue.groupby("tenant_id", as_index=False)["recognized_revenue_usd"].sum()
     df = cogs_by_tenant.merge(rev_by_tenant, on="tenant_id", how="left")
     df["recognized_revenue_usd"] = df["recognized_revenue_usd"].fillna(0.0)
@@ -122,8 +128,16 @@ def compute_tier_unit_economics(allocated_df: pd.DataFrame, revenue: pd.DataFram
         ((tier["gross_margin_usd"] / tier["recognized_revenue_usd"]) * 100.0).round(2),
         np.nan,
     )
-    tier["cost_per_1k_requests_usd"] = (tier["total_cogs_usd"] / (tier["api_requests"] / 1000.0)).round(5)
-    tier["cost_per_dau_usd"] = (tier["total_cogs_usd"] / tier["active_users_dau"]).round(5)
+    tier["cost_per_1k_requests_usd"] = np.where(
+        tier["api_requests"] > 0,
+        np.round(tier["total_cogs_usd"] / (tier["api_requests"] / 1000.0), 5),
+        0.0,
+    )
+    tier["cost_per_dau_usd"] = np.where(
+        tier["active_users_dau"] > 0,
+        np.round(tier["total_cogs_usd"] / tier["active_users_dau"], 5),
+        0.0,
+    )
 
     order = {"Free": 0, "Starter": 1, "Growth": 2, "Enterprise": 3}
     tier["_ord"] = tier["plan_tier"].map(order).fillna(99)
@@ -140,8 +154,16 @@ def compute_feature_unit_economics(allocated_df: pd.DataFrame, features: pd.Data
         ai_tokens_thousands=("ai_tokens_thousands", "sum"),
     )
     feat = feat.merge(features, on="feature_id", how="left")
-    feat["cost_per_1k_requests_usd"] = (feat["total_cogs_usd"] / (feat["api_requests"] / 1000.0)).round(5)
-    feat["cost_per_dau_usd"] = (feat["total_cogs_usd"] / feat["active_users_dau"]).round(5)
+    feat["cost_per_1k_requests_usd"] = np.where(
+        feat["api_requests"] > 0,
+        np.round(feat["total_cogs_usd"] / (feat["api_requests"] / 1000.0), 5),
+        0.0,
+    )
+    feat["cost_per_dau_usd"] = np.where(
+        feat["active_users_dau"] > 0,
+        np.round(feat["total_cogs_usd"] / feat["active_users_dau"], 5),
+        0.0,
+    )
     for col in ["direct_cost_usd", "shared_cost_usd", "total_cogs_usd"]:
         feat[col] = feat[col].round(2)
     return feat.sort_values("total_cogs_usd", ascending=False).reset_index(drop=True)

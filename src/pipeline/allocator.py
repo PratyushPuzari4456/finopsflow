@@ -25,7 +25,6 @@ def allocate_cloud_costs(
     costs: pd.DataFrame,
     telemetry: pd.DataFrame,
     revenue: pd.DataFrame,
-    features: pd.DataFrame | None = None,
     mode: str = "telemetry",
 ) -> pd.DataFrame:
     if mode not in {"telemetry", "even", "revenue"}:
@@ -46,6 +45,8 @@ def allocate_cloud_costs(
     rev_lookup = revenue[["revenue_date", "tenant_id", "plan_tier", "recognized_revenue_usd"]].rename(
         columns={"revenue_date": "usage_date"}
     )
+    tier_map = revenue.drop_duplicates(subset=["tenant_id"]).set_index("tenant_id")["plan_tier"].to_dict()
+
     base = base.merge(rev_lookup, on=["usage_date", "tenant_id"], how="left")
     base["recognized_revenue_usd"] = base["recognized_revenue_usd"].fillna(0.0)
     base["driver_val"] = _compute_driver_value(base)
@@ -87,19 +88,25 @@ def allocate_cloud_costs(
         base["feat_weight_raw"] = 1.0
         base["global_weight_raw"] = 1.0
 
-    feat_sum = base.groupby(["usage_date", "feature_id"])["feat_weight_raw"].transform("sum")
-    global_sum = base.groupby(["usage_date"])["global_weight_raw"].transform("sum")
+    feat_sum = base.groupby(["usage_date", "feature_id"])["feat_weight_raw"].transform("sum").replace(0, 1.0)
+    global_sum = base.groupby(["usage_date"])["global_weight_raw"].transform("sum").replace(0, 1.0)
     base["feat_weight"] = base["feat_weight_raw"] / feat_sum
     base["global_weight"] = base["global_weight_raw"] / global_sum
 
-    out = base.merge(direct, on=["usage_date", "tenant_id", "feature_id"], how="left")
-    out = out.merge(feat_shared, on=["usage_date", "feature_id"], how="left")
-    out = out.merge(global_shared, on=["usage_date"], how="left")
+    base = base.merge(feat_shared, on=["usage_date", "feature_id"], how="left")
+    base = base.merge(global_shared, on=["usage_date"], how="left")
+    base["allocated_shared_cost_usd"] = (
+        base["feat_shared_pool_usd"].fillna(0.0) * base["feat_weight"]
+        + base["global_shared_pool_usd"].fillna(0.0) * base["global_weight"]
+    )
 
+    out = base.merge(direct, on=["usage_date", "tenant_id", "feature_id"], how="outer")
+    for col in ["active_users_dau", "api_requests", "compute_seconds", "storage_gb_day", "ai_tokens_thousands"]:
+        out[col] = out[col].fillna(0)
+    out["plan_tier"] = out["plan_tier"].fillna(out["tenant_id"].map(tier_map)).fillna("Unknown")
     out["direct_cloud_cost_usd"] = out["direct_cloud_cost_usd"].fillna(0.0)
-    out["allocated_feature_shared_usd"] = out["feat_shared_pool_usd"].fillna(0.0) * out["feat_weight"]
-    out["allocated_untagged_usd"] = out["global_shared_pool_usd"].fillna(0.0) * out["global_weight"]
-    out["allocated_shared_cost_usd"] = out["allocated_feature_shared_usd"] + out["allocated_untagged_usd"]
+    out["allocated_shared_cost_usd"] = out["allocated_shared_cost_usd"].fillna(0.0)
+    out["allocated_revenue_usd"] = out["allocated_revenue_usd"].fillna(0.0)
     out["total_allocated_cogs_usd"] = out["direct_cloud_cost_usd"] + out["allocated_shared_cost_usd"]
 
     out["gross_margin_usd"] = out["allocated_revenue_usd"] - out["total_allocated_cogs_usd"]

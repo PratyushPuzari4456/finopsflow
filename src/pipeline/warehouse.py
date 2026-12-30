@@ -48,7 +48,6 @@ def build_warehouse(
         costs=cleaned["fact_cloud_costs_focus"],
         telemetry=cleaned["fact_product_telemetry"],
         revenue=cleaned["fact_revenue_daily"],
-        features=cleaned["dim_features"],
         mode=allocation_mode,
     )
     all_tables = {**cleaned, "mart_unit_economics": mart_ue}

@@ -49,7 +49,6 @@ def test_cost_and_revenue_conservation(tmp_path, mode):
         costs=costs,
         telemetry=tables["fact_product_telemetry"],
         revenue=revenue,
-        features=tables["dim_features"],
         mode=mode,
     )
 
@@ -93,3 +92,82 @@ def test_unit_economics_kpis_and_whale_detection(tmp_path):
 
     wow = compute_wow_service_variance(tables["fact_cloud_costs_focus"])
     assert len(wow) > 0
+
+
+def test_allocator_preserves_zero_telemetry_direct_costs(tmp_path):
+    tables, _ = build_warehouse(
+        db_path=tmp_path / "zero_tel.duckdb",
+        raw_dir=tmp_path / "raw",
+        audit_path=tmp_path / "audit.json",
+    )
+    costs = tables["fact_cloud_costs_focus"]
+    telemetry = tables["fact_product_telemetry"]
+    revenue = tables["fact_revenue_daily"]
+
+    direct_sample = costs[(costs["tenant_id"] != "unallocated") & (costs["feature_id"] != "unallocated")].iloc[0]
+    drop_mask = (
+        (telemetry["usage_date"] == direct_sample["usage_date"])
+        & (telemetry["tenant_id"] == direct_sample["tenant_id"])
+        & (telemetry["feature_id"] == direct_sample["feature_id"])
+    )
+    trimmed_tel = telemetry.loc[~drop_mask].copy()
+    assert len(trimmed_tel) < len(telemetry)
+
+    allocated = allocate_cloud_costs(costs=costs, telemetry=trimmed_tel, revenue=revenue)
+    assert allocated["total_allocated_cogs_usd"].sum() == pytest.approx(
+        costs["effective_cost_usd"].sum(), rel=1e-4
+    )
+    preserved = allocated[
+        (allocated["usage_date"] == direct_sample["usage_date"])
+        & (allocated["tenant_id"] == direct_sample["tenant_id"])
+        & (allocated["feature_id"] == direct_sample["feature_id"])
+    ]
+    assert len(preserved) == 1
+    assert preserved["direct_cloud_cost_usd"].iloc[0] > 0
+
+
+def test_dau_deduplicated_across_features(tmp_path):
+    tables, _ = build_warehouse(
+        db_path=tmp_path / "dau.duckdb",
+        raw_dir=tmp_path / "raw",
+        audit_path=tmp_path / "audit.json",
+    )
+    tel = tables["fact_product_telemetry"]
+    alloc = tables["mart_unit_economics"]
+    rev = tables["fact_revenue_daily"]
+    costs = tables["fact_cloud_costs_focus"]
+
+    expected_total_dau = float(tel.groupby(["usage_date", "tenant_id"])["active_users_dau"].max().sum())
+    naive_sum_dau = float(tel["active_users_dau"].sum())
+    assert expected_total_dau < naive_sum_dau / 3.0
+
+    kpis = compute_executive_kpis(costs, alloc, rev, tel)
+    assert kpis["cost_per_dau_usd"] == pytest.approx(
+        alloc["total_allocated_cogs_usd"].sum() / expected_total_dau, abs=1e-4
+    )
+
+    tenant_df = compute_tenant_profitability(alloc, rev)
+    assert float(tenant_df["active_users_dau"].sum()) == pytest.approx(expected_total_dau, rel=1e-6)
+
+
+def test_kpi_zero_activity_no_inf_or_nan(tmp_path):
+    import numpy as np
+
+    tables, _ = build_warehouse(
+        db_path=tmp_path / "zero_kpi.duckdb",
+        raw_dir=tmp_path / "raw",
+        audit_path=tmp_path / "audit.json",
+    )
+    alloc = tables["mart_unit_economics"].copy()
+    alloc["api_requests"] = 0
+    alloc["active_users_dau"] = 0
+
+    tier_df = compute_tier_unit_economics(alloc, tables["fact_revenue_daily"])
+    feat_df = compute_feature_unit_economics(alloc, tables["dim_features"])
+
+    for df in (tier_df, feat_df):
+        assert np.isfinite(df["cost_per_1k_requests_usd"]).all()
+        assert np.isfinite(df["cost_per_dau_usd"]).all()
+        assert (df["cost_per_1k_requests_usd"] == 0.0).all()
+        assert (df["cost_per_dau_usd"] == 0.0).all()
+
