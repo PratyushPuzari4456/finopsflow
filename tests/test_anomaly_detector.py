@@ -49,3 +49,19 @@ def test_anomaly_detection_and_root_cause(tmp_path):
     assert len(matched) >= 6
     assert (matched["top_feature_id"] == matched["root_cause_feature"]).mean() >= 0.75
     assert (matched["top_tenant_id"] == matched["root_cause_tenant_id"]).mean() >= 0.75
+
+
+def test_isolation_forest_non_negative_zero_below_median(tmp_path):
+    cleaned, _ = run_stage1_pipeline(
+        raw_dir=tmp_path / "raw",
+        audit_path=tmp_path / "audit.json",
+    )
+    results = run_anomaly_detection(
+        cleaned["fact_cloud_costs_focus"],
+        cleaned["fact_product_telemetry"],
+    )
+    assert (results["isolation_forest_score"] >= 0.0).all()
+    below_median = results[results["spend_to_median_ratio"] <= 1.0]
+    assert not below_median.empty
+    assert (below_median["isolation_forest_score"] == 0.0).all()
+

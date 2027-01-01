@@ -101,8 +101,8 @@ def detect_isolation_forest(feat_df: pd.DataFrame, contamination: float = 0.012)
     preds = model.fit_predict(x_scaled)
     raw_score = -model.decision_function(x_scaled)
 
-    # Suppress non-spike anomalies so downward weekend dips are not scored as cost spikes
-    adjusted_score = np.where(feat_df["spend_to_median_ratio"] >= 1.25, raw_score, raw_score - 0.5)
+    shifted = np.maximum(0.0, raw_score - float(np.min(raw_score)))
+    adjusted_score = np.where(feat_df["spend_to_median_ratio"] > 1.0, shifted, 0.0)
     score_series = pd.Series(adjusted_score, index=feat_df.index, name="isolation_forest_score")
     flags = (preds == -1) & (feat_df["spend_to_median_ratio"] >= 1.40)
     return flags.rename("isolation_forest_flag"), score_series

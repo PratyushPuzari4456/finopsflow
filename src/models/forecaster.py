@@ -147,25 +147,38 @@ def run_forecast_backtest(daily_df: pd.DataFrame, horizon: int = 30) -> tuple[pd
     return backtest, resid_stds
 
 
+def _predict_with_model(series_df: pd.DataFrame, model_name: str, horizon: int) -> np.ndarray:
+    if model_name == "seasonal_naive":
+        return forecast_seasonal_naive(series_df["daily_spend_usd"].to_numpy(dtype=float), horizon=horizon)
+    if model_name == "holt_winters":
+        return forecast_holt_winters(series_df["daily_spend_usd"].to_numpy(dtype=float), horizon=horizon)
+    if model_name == "hist_gbr":
+        return forecast_hist_gbr(series_df, horizon=horizon)
+    raise ValueError(f"Unknown forecast model: {model_name}")
+
+
+def _single_model_resid_std(daily_df: pd.DataFrame, model_name: str, horizon: int) -> float:
+    if len(daily_df) <= horizon + 21:
+        raise ValueError("Need more historical days than horizon + 21 for residual estimation.")
+    train_df = daily_df.iloc[:-horizon].reset_index(drop=True)
+    test_df = daily_df.iloc[-horizon:].reset_index(drop=True)
+    actual_y = test_df["daily_spend_usd"].to_numpy(dtype=float)
+    pred_y = _predict_with_model(train_df, model_name, horizon)
+    return float(np.std(actual_y - pred_y, ddof=1))
+
+
 def forecast_next_30_days(
     daily_df: pd.DataFrame,
     model_name: str = "holt_winters",
     horizon: int = 30,
     monthly_budget_usd: float = DEFAULT_MONTHLY_BUDGET_USD,
+    resid_std: float | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    _, resid_stds = run_forecast_backtest(daily_df, horizon=horizon)
-    full_y = daily_df["daily_spend_usd"].to_numpy(dtype=float)
+    raw_sigma = resid_std if resid_std is not None else _single_model_resid_std(daily_df, model_name, horizon)
+    sigma = max(float(raw_sigma), 1.0)
+    preds = _predict_with_model(daily_df, model_name, horizon)
 
-    if model_name == "seasonal_naive":
-        preds = forecast_seasonal_naive(full_y, horizon=horizon)
-    elif model_name == "holt_winters":
-        preds = forecast_holt_winters(full_y, horizon=horizon)
-    elif model_name == "hist_gbr":
-        preds = forecast_hist_gbr(daily_df, horizon=horizon)
-    else:
-        raise ValueError(f"Unknown forecast model: {model_name}")
-
-    sigma = max(resid_stds.get(model_name, 0.0), 1.0)
+    step_sigmas = sigma * np.sqrt(1.0 + 0.04 * np.arange(horizon, dtype=float))
     last_date = pd.to_datetime(daily_df["usage_date"]).max()
     future_dates = [(last_date + pd.Timedelta(days=i)).strftime("%Y-%m-%d") for i in range(1, horizon + 1)]
 
@@ -173,15 +186,15 @@ def forecast_next_30_days(
         {
             "usage_date": future_dates,
             "predicted_spend_usd": np.round(preds, 2),
-            "lower_80_usd": np.round(np.maximum(0.0, preds - 1.2816 * sigma), 2),
-            "upper_80_usd": np.round(preds + 1.2816 * sigma, 2),
-            "lower_95_usd": np.round(np.maximum(0.0, preds - 1.96 * sigma), 2),
-            "upper_95_usd": np.round(preds + 1.96 * sigma, 2),
+            "lower_80_usd": np.round(np.maximum(0.0, preds - 1.2816 * step_sigmas), 2),
+            "upper_80_usd": np.round(preds + 1.2816 * step_sigmas, 2),
+            "lower_95_usd": np.round(np.maximum(0.0, preds - 1.96 * step_sigmas), 2),
+            "upper_95_usd": np.round(preds + 1.96 * step_sigmas, 2),
         }
     )
 
     projected_total = float(preds.sum())
-    total_sigma = math.sqrt(horizon) * sigma
+    total_sigma = float(np.sqrt(np.sum(step_sigmas**2)))
     z_score = (projected_total - monthly_budget_usd) / max(total_sigma, 1e-6)
     breach_prob = 0.5 * (1.0 + math.erf(z_score / math.sqrt(2.0))) * 100.0
 

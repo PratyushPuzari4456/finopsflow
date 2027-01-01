@@ -64,3 +64,25 @@ def test_full_model_evaluation_outputs(tmp_path):
     md_text = eval_md.read_text(encoding="utf-8")
     assert "## 1. Anomaly Detection Benchmark" in md_text
     assert "## 2. 30-Day Spend Forecasting Benchmark" in md_text
+
+
+def test_forecast_intervals_widen_with_horizon_and_accept_resid_std(tmp_path):
+    cleaned, _ = run_stage1_pipeline(
+        raw_dir=tmp_path / "raw",
+        audit_path=tmp_path / "audit.json",
+    )
+    daily_df = build_daily_spend_series(
+        cleaned["fact_cloud_costs_focus"],
+        cleaned["fact_product_telemetry"],
+    )
+    fut_df, summary = forecast_next_30_days(
+        daily_df,
+        model_name="holt_winters",
+        horizon=30,
+        resid_std=25.0,
+    )
+    width_day_1 = float(fut_df.iloc[0]["upper_95_usd"] - fut_df.iloc[0]["lower_95_usd"])
+    width_day_30 = float(fut_df.iloc[-1]["upper_95_usd"] - fut_df.iloc[-1]["lower_95_usd"])
+    assert width_day_30 > width_day_1
+    assert summary["daily_residual_std_usd"] == 25.0
+

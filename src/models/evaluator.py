@@ -155,7 +155,7 @@ def run_full_model_evaluation(
     root_causes = attribute_anomaly_root_cause(costs, anomaly_df, flag_col=best_anom_flag)
 
     daily_df = build_daily_spend_series(costs, telemetry)
-    backtest_df, _ = run_forecast_backtest(daily_df, horizon=30)
+    backtest_df, resid_stds = run_forecast_backtest(daily_df, horizon=30)
     forecast_benchmarks = evaluate_forecast_models(backtest_df)
     best_fcst = forecast_benchmarks[0]["model"]
     _, next_30d_summary = forecast_next_30_days(
@@ -163,6 +163,7 @@ def run_full_model_evaluation(
         model_name=best_fcst,
         horizon=30,
         monthly_budget_usd=monthly_budget_usd,
+        resid_std=resid_stds[best_fcst],
     )
 
     payload = {
